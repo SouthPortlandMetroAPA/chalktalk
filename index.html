@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<!--
+  ChalkTalk — South Portland Metro APA · player question submissions (v0.1)
+  ─────────────────────────────────────────────────────────────────────────
+  A player enters their email + a question and submits. The submit POSTs to the
+  GAS apa-mailer `question_submit` action (text/plain — NEVER application/json:
+  JSON triggers a CORS preflight GAS can't answer). Server-side that action
+  validates, throttles, sends a transactional ack email (blocklist fail-closed,
+  logged), and inserts the row into chalktalk.questions (service-role). Operators
+  view submissions in the Slate ChalkTalk tab.
+  100% client-side, no secrets. Anti-abuse: honeypot field + server 60s cooldown.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask a Question — South Portland Metro APA</title>
+<style>
+  :root{
+    --bg:#eef1f6; --card:#ffffff; --ink:#161b22; --muted:#5b6470; --line:#e2e6ec;
+    --accent:#1f57d6; --accent-dark:#173fa0; --accent-soft:#e8eefb;
+    --good:#12703f; --good-soft:#e7f6ec; --bad:#b3261e; --bad-soft:#fdecec;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{ --bg:#0f1216; --card:#181c22; --ink:#e9edf2; --muted:#9aa3af; --line:#2a2f37;
+      --accent:#6f93f0; --accent-dark:#5a7fe0; --accent-soft:#1a2233;
+      --good:#5fce93; --good-soft:#152318; --bad:#f0857e; --bad-soft:#2a1614; }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--ink); min-height:100vh;
+    font-family:"Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;
+    line-height:1.5; display:flex; align-items:flex-start; justify-content:center;
+    padding:28px 16px 60px;
+  }
+  .card{
+    width:100%; max-width:520px; background:var(--card); border:1px solid var(--line);
+    border-radius:16px; box-shadow:0 6px 24px rgba(20,30,50,.08); padding:26px 24px 24px;
+  }
+  .eyebrow{text-transform:uppercase; letter-spacing:1.6px; font-size:12px; font-weight:700; color:var(--accent)}
+  h1{font-size:25px; margin:6px 0 4px; letter-spacing:-.2px}
+  .sub{color:var(--muted); margin:0 0 20px; font-size:15px}
+
+  label{display:block; font-weight:600; font-size:14px; margin:14px 0 5px}
+  input[type=email], textarea{
+    width:100%; font:inherit; font-size:15px; color:var(--ink); background:var(--card);
+    border:1px solid #cbd2dc; border-radius:10px; padding:11px 12px; transition:border-color .15s, box-shadow .15s;
+  }
+  @media (prefers-color-scheme:dark){ input[type=email], textarea{ border-color:#3a414b } }
+  textarea{resize:vertical; min-height:120px}
+  input:focus, textarea:focus{outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft)}
+  .err{color:var(--bad); font-size:13px; margin-top:5px; min-height:16px}
+
+  .hp{position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden}
+
+  button{
+    margin-top:20px; width:100%; font:inherit; font-size:16px; font-weight:700;
+    color:#fff; background:var(--accent); border:none; border-radius:10px;
+    padding:13px 16px; cursor:pointer; transition:background .15s;
+  }
+  button:hover:not(:disabled){background:var(--accent-dark)}
+  button:disabled{opacity:.6; cursor:default}
+
+  .note{margin-top:14px; font-size:12.5px; color:var(--muted); text-align:center}
+  .result{margin-top:16px; border-radius:10px; padding:14px 15px; font-size:14.5px; display:none}
+  .result.show{display:block}
+  .result.ok{background:var(--good-soft); color:var(--good)}
+  .result.bad{background:var(--bad-soft); color:var(--bad)}
+  .result h2{margin:0 0 4px; font-size:16px}
+  .result p{margin:0}
+  .foot{margin-top:22px; text-align:center; color:var(--muted); font-size:12px}
+  a.again{color:var(--accent); font-weight:600; cursor:pointer; text-decoration:none}
+  a.again:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="eyebrow">South Portland Metro APA</div>
+    <h1>Ask us a question</h1>
+    <p class="sub">Rules, schedules, standings, anything — send it over and we'll get back to you. We'll email you a copy too.</p>
+
+    <form id="form" novalidate>
+      <label for="email">Your email</label>
+      <input type="email" id="email" name="email" autocomplete="email" placeholder="you@example.com" required>
+      <div class="err" id="emailErr"></div>
+
+      <label for="question">Your question</label>
+      <textarea id="question" name="question" placeholder="What's on your mind?" required maxlength="4000"></textarea>
+      <div class="err" id="questionErr"></div>
+
+      <!-- honeypot: humans never see or fill this; bots do -->
+      <div class="hp" aria-hidden="true">
+        <label for="hp">Leave this field empty</label>
+        <input type="text" id="hp" name="hp" tabindex="-1" autocomplete="off">
+      </div>
+
+      <button type="submit" id="submit">Send question</button>
+      <div class="note">We usually reply within a couple of days.</div>
+    </form>
+
+    <div class="result" id="result" role="status" aria-live="polite"></div>
+
+    <div class="foot">ChalkTalk v0.1 · South Portland Metro APA</div>
+  </main>
+
+<script>
+  const GAS_URL = 'https://script.google.com/macros/s/AKfycbzGTzkBRTrIIP_tD6sbtOOUmNZkXDdtxPoO4c8fdWt5h3tZFueNSISPv8Q3LWStx73Whw/exec';
+  const $ = id => document.getElementById(id);
+  const form = $('form'), result = $('result');
+  const isEmail = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+
+  function showResult(kind, title, msg){
+    result.className = 'result show ' + kind;
+    result.innerHTML = '<h2>' + title + '</h2><p>' + msg + '</p>';
+  }
+
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    $('emailErr').textContent = ''; $('questionErr').textContent = '';
+    const email = $('email').value.trim();
+    const question = $('question').value.trim();
+    let bad = false;
+    if (!isEmail(email)) { $('emailErr').textContent = 'Please enter a valid email address.'; bad = true; }
+    if (!question) { $('questionErr').textContent = 'Please enter your question.'; bad = true; }
+    if (bad) return;
+
+    const btn = $('submit');
+    btn.disabled = true; btn.textContent = 'Sending…'; result.className = 'result';
+    try {
+      // text/plain (default for a string body) — no CORS preflight; GAS parses the raw JSON body.
+      const r = await fetch(GAS_URL, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'question_submit', email, question, hp: $('hp').value, source: 'chalktalk-web' })
+      });
+      const data = await r.json();
+      if (data && data.ok) {
+        form.style.display = 'none';
+        showResult('ok', 'Thanks — got it!',
+          'We received your question and will respond shortly. A copy is on its way to your email. ' +
+          '<br><br><a class="again" onclick="location.reload()">Ask another question</a>');
+      } else {
+        btn.disabled = false; btn.textContent = 'Send question';
+        showResult('bad', 'Hmm, that didn\'t go through', (data && data.error) || 'Please try again in a moment.');
+      }
+    } catch (err) {
+      btn.disabled = false; btn.textContent = 'Send question';
+      showResult('bad', 'Connection problem', 'We couldn\'t reach the server. Check your connection and try again.');
+    }
+  });
+</script>
+</body>
+</html>
