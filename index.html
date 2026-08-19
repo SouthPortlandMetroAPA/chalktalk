@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-  ChalkTalk — South Portland Metro APA · player question submissions (v0.1)
+  ChalkTalk — South Portland Metro APA · player question submissions (v0.2)
   ─────────────────────────────────────────────────────────────────────────
   A player enters their email + a question and submits. The submit POSTs to the
   GAS apa-mailer `question_submit` action (text/plain — NEVER application/json:
@@ -9,100 +9,77 @@
   logged), and inserts the row into chalktalk.questions (service-role). Operators
   view submissions in the Slate ChalkTalk tab.
   100% client-side, no secrets. Anti-abuse: honeypot field + server 60s cooldown.
+  v0.2: re-skinned onto the canonical SPM brand (shared spm-base.css: red→blue
+  gradient header, brand colors, pill buttons) + plainer intro copy.
 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ask a Question — South Portland Metro APA</title>
+<link rel="stylesheet" href="https://southportlandmetroapa.github.io/shared/spm-base.css">
 <style>
-  :root{
-    --bg:#eef1f6; --card:#ffffff; --ink:#161b22; --muted:#5b6470; --line:#e2e6ec;
-    --accent:#1f57d6; --accent-dark:#173fa0; --accent-soft:#e8eefb;
-    --good:#12703f; --good-soft:#e7f6ec; --bad:#b3261e; --bad-soft:#fdecec;
-  }
-  @media (prefers-color-scheme:dark){
-    :root{ --bg:#0f1216; --card:#181c22; --ink:#e9edf2; --muted:#9aa3af; --line:#2a2f37;
-      --accent:#6f93f0; --accent-dark:#5a7fe0; --accent-soft:#1a2233;
-      --good:#5fce93; --good-soft:#152318; --bad:#f0857e; --bad-soft:#2a1614; }
-  }
-  *{box-sizing:border-box}
-  html,body{margin:0;padding:0}
-  body{
-    background:var(--bg); color:var(--ink); min-height:100vh;
-    font-family:"Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;
-    line-height:1.5; display:flex; align-items:flex-start; justify-content:center;
-    padding:28px 16px 60px;
-  }
-  .card{
-    width:100%; max-width:520px; background:var(--card); border:1px solid var(--line);
-    border-radius:16px; box-shadow:0 6px 24px rgba(20,30,50,.08); padding:26px 24px 24px;
-  }
-  .eyebrow{text-transform:uppercase; letter-spacing:1.6px; font-size:12px; font-weight:700; color:var(--accent)}
-  h1{font-size:25px; margin:6px 0 4px; letter-spacing:-.2px}
-  .sub{color:var(--muted); margin:0 0 20px; font-size:15px}
-
-  label{display:block; font-weight:600; font-size:14px; margin:14px 0 5px}
+  /* App-specific bits over the shared SPM brand (tokens: --spm-primary #ea002a,
+     --spm-accent #0031a1, from spm-base.css). */
+  .spm-page{ max-width:560px; }
+  .lead{ color:var(--muted); margin:2px 0 16px; font-size:1rem; }
+  label{ display:block; font-weight:600; font-size:.9rem; margin:14px 0 5px; }
   input[type=email], textarea{
-    width:100%; font:inherit; font-size:15px; color:var(--ink); background:var(--card);
-    border:1px solid #cbd2dc; border-radius:10px; padding:11px 12px; transition:border-color .15s, box-shadow .15s;
+    width:100%; font:inherit; font-size:1rem; color:var(--text); background:#fff;
+    border:1px solid var(--border); border-radius:12px; padding:12px 13px;
+    transition:border-color .15s, box-shadow .15s;
   }
-  @media (prefers-color-scheme:dark){ input[type=email], textarea{ border-color:#3a414b } }
-  textarea{resize:vertical; min-height:120px}
-  input:focus, textarea:focus{outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft)}
-  .err{color:var(--bad); font-size:13px; margin-top:5px; min-height:16px}
-
-  .hp{position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden}
-
-  button{
-    margin-top:20px; width:100%; font:inherit; font-size:16px; font-weight:700;
-    color:#fff; background:var(--accent); border:none; border-radius:10px;
-    padding:13px 16px; cursor:pointer; transition:background .15s;
-  }
-  button:hover:not(:disabled){background:var(--accent-dark)}
-  button:disabled{opacity:.6; cursor:default}
-
-  .note{margin-top:14px; font-size:12.5px; color:var(--muted); text-align:center}
-  .result{margin-top:16px; border-radius:10px; padding:14px 15px; font-size:14.5px; display:none}
-  .result.show{display:block}
-  .result.ok{background:var(--good-soft); color:var(--good)}
-  .result.bad{background:var(--bad-soft); color:var(--bad)}
-  .result h2{margin:0 0 4px; font-size:16px}
-  .result p{margin:0}
-  .foot{margin-top:22px; text-align:center; color:var(--muted); font-size:12px}
-  a.again{color:var(--accent); font-weight:600; cursor:pointer; text-decoration:none}
-  a.again:hover{text-decoration:underline}
+  textarea{ resize:vertical; min-height:120px; }
+  input:focus, textarea:focus{ outline:none; border-color:var(--spm-accent); box-shadow:0 0 0 3px rgba(0,49,161,.15); }
+  .err{ color:var(--spm-primary); font-size:.82rem; margin-top:5px; min-height:16px; }
+  .hp{ position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden; }
+  .spm-btn.btn-full{ width:100%; margin-top:20px; }
+  .spm-btn:disabled{ opacity:.6; cursor:default; filter:none; transform:none; }
+  .note{ margin-top:14px; font-size:.8rem; color:var(--muted); text-align:center; }
+  .result{ margin-top:16px; border-radius:12px; padding:14px 15px; font-size:.95rem; display:none; }
+  .result.show{ display:block; }
+  .result.ok{ background:#e8f0fe; color:#1a3b6b; }
+  .result.bad{ background:#fce8ea; color:#a02030; }
+  .result h2{ margin:0 0 4px; font-size:1.05rem; }
+  .result p{ margin:0; }
+  a.again{ color:var(--spm-accent); font-weight:700; cursor:pointer; text-decoration:none; }
+  a.again:hover{ text-decoration:underline; }
 </style>
 </head>
 <body>
-  <main class="card">
-    <div class="eyebrow">South Portland Metro APA</div>
-    <h1>Ask us a question</h1>
-    <p class="sub">Rules, schedules, standings, anything — send it over and we'll get back to you. We'll email you a copy too.</p>
+  <div class="spm-page">
+    <header class="spm-header">
+      <h1>ChalkTalk</h1>
+      <p class="spm-subtitle">Ask us a question</p>
+    </header>
 
-    <form id="form" novalidate>
-      <label for="email">Your email</label>
-      <input type="email" id="email" name="email" autocomplete="email" placeholder="you@example.com" required>
-      <div class="err" id="emailErr"></div>
+    <main class="spm-card">
+      <p class="lead">Have a question about the league? Ask below and we'll reply by email. You'll get a copy of your question too.</p>
 
-      <label for="question">Your question</label>
-      <textarea id="question" name="question" placeholder="What's on your mind?" required maxlength="4000"></textarea>
-      <div class="err" id="questionErr"></div>
+      <form id="form" novalidate>
+        <label for="email">Your email</label>
+        <input type="email" id="email" name="email" autocomplete="email" placeholder="you@example.com" required>
+        <div class="err" id="emailErr"></div>
 
-      <!-- honeypot: humans never see or fill this; bots do -->
-      <div class="hp" aria-hidden="true">
-        <label for="hp">Leave this field empty</label>
-        <input type="text" id="hp" name="hp" tabindex="-1" autocomplete="off">
-      </div>
+        <label for="question">Your question</label>
+        <textarea id="question" name="question" placeholder="What's on your mind?" required maxlength="4000"></textarea>
+        <div class="err" id="questionErr"></div>
 
-      <button type="submit" id="submit">Send question</button>
-      <div class="note">We usually reply within a couple of days.</div>
-    </form>
+        <!-- honeypot: humans never see or fill this; bots do -->
+        <div class="hp" aria-hidden="true">
+          <label for="hp">Leave this field empty</label>
+          <input type="text" id="hp" name="hp" tabindex="-1" autocomplete="off">
+        </div>
 
-    <div class="result" id="result" role="status" aria-live="polite"></div>
+        <button type="submit" id="submit" class="spm-btn spm-btn-primary btn-full">Send question</button>
+        <div class="note">We usually reply within a couple of days.</div>
+      </form>
 
-    <div class="foot">ChalkTalk v0.1 · South Portland Metro APA</div>
-  </main>
+      <div class="result" id="result" role="status" aria-live="polite"></div>
+    </main>
+
+    <div class="spm-footer">ChalkTalk v0.2 · South Portland Metro APA</div>
+  </div>
 
 <script>
   const GAS_URL = 'https://script.google.com/macros/s/AKfycbzGTzkBRTrIIP_tD6sbtOOUmNZkXDdtxPoO4c8fdWt5h3tZFueNSISPv8Q3LWStx73Whw/exec';
