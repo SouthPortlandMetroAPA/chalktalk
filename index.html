@@ -1,16 +1,21 @@
 <!DOCTYPE html>
 <!--
-  ChalkTalk — South Portland Metro APA · player question submissions (v0.2)
-  ─────────────────────────────────────────────────────────────────────────
-  A player enters their email + a question and submits. The submit POSTs to the
-  GAS apa-mailer `question_submit` action (text/plain — NEVER application/json:
-  JSON triggers a CORS preflight GAS can't answer). Server-side that action
-  validates, throttles, sends a transactional ack email (blocklist fail-closed,
-  logged), and inserts the row into chalktalk.questions (service-role). Operators
-  view submissions in the Slate ChalkTalk tab.
-  100% client-side, no secrets. Anti-abuse: honeypot field + server 60s cooldown.
-  v0.2: re-skinned onto the canonical SPM brand (shared spm-base.css: red→blue
-  gradient header, brand colors, pill buttons) + plainer intro copy.
+  ChalkTalk: South Portland Metro APA, player questions (v0.3)
+  ────────────────────────────────────────────────────────
+  A person signs in with their email address, then types a question. It goes to the league mailer (GAS apa-mailer), which emails
+  them a copy, stores it in chalktalk.questions and tells the office. It is answered in Monorail's ChalkTalk screen.
+  Criteria: Slate2/monorail/docs/criteria-chalktalk.md, answers 17 and 20.
+
+  SIGNING IN is the shared email sign-in (me_link, me_open), the one Jack & Jill and the new Rolodex use, under the same
+  localStorage name 'spm.me.v1' (a plain string). It proves an email address, not a member. A link in an email carries its proof
+  after the #, so no web server logs it. The address shown here is read out of the proof only to show it: the mailer checks the
+  proof itself, and takes the address from it, never from this page.
+
+  THE TYPED QUESTION IS NEVER LOST HERE: it stays in its box when a sign-in runs out or changes, and is cleared only once sent.
+
+  Browser to GAS must be text/plain (a string body). JSON would need a CORS preflight Apps Script can't answer.
+  Everything is put on the page as text, never as HTML.
+  Tests: node --test tools/claude/chalktalk/page.test.mjs
 -->
 <html lang="en">
 <head>
@@ -42,8 +47,9 @@
   .result.bad{ background:#fce8ea; color:#a02030; }
   .result h2{ margin:0 0 4px; font-size:1.05rem; }
   .result p{ margin:0; }
-  a.again{ color:var(--spm-accent); font-weight:700; cursor:pointer; text-decoration:none; }
-  a.again:hover{ text-decoration:underline; }
+  .me{ display:flex; flex-wrap:wrap; gap:4px 12px; align-items:baseline; margin:0 0 4px; overflow-wrap:anywhere; }
+  button.lnk{ font:inherit; background:none; border:0; padding:0; color:var(--spm-accent); font-weight:700; text-decoration:underline; cursor:pointer; }
+  [hidden]{ display:none !important; }
 </style>
 </head>
 <body>
@@ -56,16 +62,21 @@
     <main class="spm-card">
       <p class="lead">Have a question about the league? Ask below and we'll reply by email. You'll get a copy of your question too.</p>
 
-      <form id="form" novalidate>
+      <form id="ask" novalidate hidden>
         <label for="email">Your email</label>
-        <input type="email" id="email" name="email" autocomplete="email" placeholder="you@example.com" required>
-        <div class="err" id="emailErr"></div>
+        <input type="email" id="email" name="email" autocomplete="email" placeholder="you@example.com">
+        <div class="err" id="emailErr" role="alert"></div>
+        <button type="submit" id="askSend" class="spm-btn spm-btn-primary btn-full">Email me a sign-in link</button>
+        <div class="note">No password. Open the link, then type your question. You stay signed in here for up to 90 days.</div>
+      </form>
 
+      <form id="form" novalidate hidden>
+        <p class="me"><span>Sending as <b id="who"></b></span><button type="button" class="lnk" id="other">Use another email</button></p>
         <label for="question">Your question</label>
-        <textarea id="question" name="question" placeholder="What's on your mind?" required maxlength="4000"></textarea>
-        <div class="err" id="questionErr"></div>
+        <textarea id="question" name="question" placeholder="What's on your mind?"></textarea>
+        <div class="err" id="questionErr" role="alert"></div>
 
-        <!-- honeypot: humans never see or fill this; bots do -->
+        <!-- humans never see or fill this; bots do -->
         <div class="hp" aria-hidden="true">
           <label for="hp">Leave this field empty</label>
           <input type="text" id="hp" name="hp" tabindex="-1" autocomplete="off">
@@ -78,53 +89,108 @@
       <div class="result" id="result" role="status" aria-live="polite"></div>
     </main>
 
-    <div class="spm-footer">ChalkTalk v0.2 · South Portland Metro APA</div>
+    <div class="spm-footer">ChalkTalk v0.3 · South Portland Metro APA</div>
   </div>
 
 <script>
   const GAS_URL = 'https://script.google.com/macros/s/AKfycbzGTzkBRTrIIP_tD6sbtOOUmNZkXDdtxPoO4c8fdWt5h3tZFueNSISPv8Q3LWStx73Whw/exec';
+  const ME_KEY = 'spm.me.v1', MOST = 4000;
   const $ = id => document.getElementById(id);
-  const form = $('form'), result = $('result');
-  const isEmail = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+  const result = $('result');
+  let shown = '';                                          // the address the page says it sends as
+  let retry = null;                                        // the link that could not be opened yet
 
-  function showResult(kind, title, msg){
-    result.className = 'result show ' + kind;
-    result.innerHTML = '<h2>' + title + '</h2><p>' + msg + '</p>';
+  const proof = () => { try { return localStorage.getItem(ME_KEY) || ''; } catch (e) { return ''; } };
+  const keep = p => { try { if (p) localStorage.setItem(ME_KEY, p); else localStorage.removeItem(ME_KEY); return true; } catch (e) { return false; } };
+  // The address inside a sign-in, to show it. '' when it is no sign-in, or has run out.
+  function addressIn(p, kind = 'MS') {
+    const part = p.split('.');
+    if (part.length !== 6 || part[0] !== kind || !(Date.now() < +part[2])) return '';
+    try { return new TextDecoder().decode(Uint8Array.from(atob(part[4].replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))); } catch (e) { return ''; }
   }
+  // text/plain (default for a string body): no CORS preflight. Gives null when nothing readable came back.
+  const post = body => fetch(GAS_URL, { method: 'POST', body: JSON.stringify(body) }).then(r => r.json()).catch(() => null);
 
-  form.addEventListener('submit', async e => {
-    e.preventDefault();
-    $('emailErr').textContent = ''; $('questionErr').textContent = '';
-    const email = $('email').value.trim();
-    const question = $('question').value.trim();
-    let bad = false;
-    if (!isEmail(email)) { $('emailErr').textContent = 'Please enter a valid email address.'; bad = true; }
-    if (!question) { $('questionErr').textContent = 'Please enter your question.'; bad = true; }
-    if (bad) return;
+  function say(kind, title, words, action) {
+    result.className = 'result show ' + kind;
+    const h = document.createElement('h2'), p = document.createElement('p');
+    h.textContent = title; p.textContent = words;
+    result.replaceChildren(h, p);
+    if (action) { const b = document.createElement('button'); b.type = 'button'; b.className = 'lnk'; b.id = 'next'; b.textContent = action[0]; b.onclick = action[1]; const q = document.createElement('p'); q.style.marginTop = '10px'; q.append(b); result.append(q); }
+  }
+  const quiet = () => { result.className = 'result'; result.replaceChildren(); };
 
-    const btn = $('submit');
-    btn.disabled = true; btn.textContent = 'Sending…'; result.className = 'result';
-    try {
-      // text/plain (default for a string body) — no CORS preflight; GAS parses the raw JSON body.
-      const r = await fetch(GAS_URL, {
-        method: 'POST',
-        body: JSON.stringify({ action: 'question_submit', email, question, hp: $('hp').value, source: 'chalktalk-web' })
-      });
-      const data = await r.json();
-      if (data && data.ok) {
-        form.style.display = 'none';
-        showResult('ok', 'Thanks — got it!',
-          'We received your question and will respond shortly. A copy is on its way to your email. ' +
-          '<br><br><a class="again" onclick="location.reload()">Ask another question</a>');
-      } else {
-        btn.disabled = false; btn.textContent = 'Send question';
-        showResult('bad', 'Hmm, that didn\'t go through', (data && data.error) || 'Please try again in a moment.');
-      }
-    } catch (err) {
-      btn.disabled = false; btn.textContent = 'Send question';
-      showResult('bad', 'Connection problem', 'We couldn\'t reach the server. Check your connection and try again.');
+  function draw() {
+    shown = addressIn(proof());
+    $('who').textContent = shown;
+    $('ask').hidden = !!shown; $('form').hidden = !shown;
+  }
+  const stillHere = () => ($('question').value.trim() ? ' Your question is still in this window.' : '');
+
+  // ---- signing in ----
+  function openLink() {
+    const m = /^#k=(.+)$/.exec(location.hash);
+    if (!m) return false;
+    history.replaceState(null, '', location.pathname + location.search);   // out of the address bar and history first
+    // Somebody else's link must not quietly change who a question comes from.
+    const now = addressIn(proof()), next = addressIn(m[1], 'ML');
+    draw();
+    if (now && next && next !== now) say('bad', 'Change who you are signed in as?', 'That link signs you in as ' + next + '. You are signed in here as ' + now + '. If you didn’t ask for the link, do nothing.', ['Switch to ' + next, () => signIn(m[1])]);
+    else signIn(m[1]);
+    return true;
+  }
+  async function signIn(k) {
+    retry = k;
+    $('ask').hidden = true; $('form').hidden = true;
+    say('ok', 'Signing you in…', '');
+    const r = await post({ action: 'me_open', k });
+    if (retry !== k) return;                               // another link was opened meanwhile
+    if (r && r.ok && r.me) {
+      if (!keep(r.me)) { draw(); return say('bad', 'Your browser is blocking this', 'It won’t let this page remember your sign-in. Turn off private browsing, or try another browser.'); }
+      quiet(); draw(); return $('question').focus();
     }
+    draw();
+    if (r) return say('bad', 'That link does not work any more', shown ? 'You are still signed in here as ' + shown + '.' : 'Links work for 30 minutes. Ask for a new one.');
+    say('bad', 'We couldn’t reach the server', 'Your link is still good.', ['Try again', () => signIn(k)]);
+  }
+  $('ask').addEventListener('submit', async e => {
+    e.preventDefault();
+    const email = $('email').value.trim(), b = $('askSend');
+    $('emailErr').textContent = '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { $('emailErr').textContent = 'Please enter a valid email address.'; return $('email').focus(); }
+    b.disabled = true; b.textContent = 'Sending…';
+    const r = await post({ action: 'me_link', page: 'chalktalk', email });
+    b.disabled = false; b.textContent = 'Email me a sign-in link';
+    if (r && r.ok) say('ok', 'Look in your email', 'If a link can be sent to that address, it is on its way. None after a few minutes? Try again in an hour, or email the league office.' + stillHere());
+    else say('bad', 'That didn’t go through', (r && r.error) || 'We couldn’t reach the server. Check your connection and try again.');
   });
+  $('other').addEventListener('click', () => { keep(''); quiet(); draw(); $('email').focus(); });
+  // Signed in or out in another tab, or another page of ours: show it here too.
+  addEventListener('storage', e => { if (e.key !== ME_KEY && e.key !== null) return; const was = shown; draw(); if (shown && !was) quiet(); else if (was && shown !== was) say('bad', 'Your sign-in changed', shown ? 'You are now signed in as ' + shown + '. A question you send from here comes from that address.' : 'You were signed out in another tab.' + stillHere()); });
+  addEventListener('hashchange', openLink);
+
+  // ---- asking ----
+  $('form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const question = $('question').value.trim(), as = shown, me = proof(), b = $('submit');
+    $('questionErr').textContent = question.length > MOST ? 'That is ' + question.length + ' characters. The most is ' + MOST + '.' : question ? '' : 'Please enter your question.';
+    if ($('questionErr').textContent) return $('question').focus();
+    if (addressIn(me) !== as) { draw(); return changed(); }
+    b.disabled = true; b.textContent = 'Sending…'; quiet();
+    $('question').readOnly = true; $('other').disabled = true;
+    const r = await post({ action: 'question_submit', me, as, question, hp: $('hp').value });
+    b.disabled = false; b.textContent = 'Send question'; $('question').readOnly = false; $('other').disabled = false;
+    if (r && r.ok) {
+      $('question').value = ''; $('form').hidden = true;
+      return say('ok', 'Thanks — got it!', r.ack === 'sent' ? 'We received your question and will reply by email. A copy is on its way to ' + as + '.' : 'We received your question and will reply by email. We couldn’t send you a copy of it.', ['Ask another question', () => { quiet(); draw(); }]);
+    }
+    if (r && r.code === 'auth') { if (proof() === me) keep(''); draw(); return shown ? changed() : say('bad', 'Please sign in again', 'Nothing was sent: your sign-in has run out.' + stillHere()); }
+    if (r && r.code === 'other') { draw(); return changed(); }
+    say('bad', r ? 'That didn’t go through' : 'We didn’t hear back', r ? r.error || 'Please try again in a moment.' : 'Your question may or may not have reached us. If a copy of it is in your email, it did. Otherwise send it again.');
+  });
+  function changed() { say('bad', 'Check the address, then send again', shown ? 'Nothing was sent. You are now signed in as ' + shown + '.' : 'Nothing was sent. You were signed out in another tab.' + stillHere()); }
+
+  if (!openLink()) draw();
 </script>
 </body>
 </html>
